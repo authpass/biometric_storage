@@ -1,3 +1,17 @@
+## 6.0.0-dev.11
+
+* android: fall back to the TEE when StrongBox cannot create the key. Some
+  devices report `FEATURE_STRONGBOX_KEYSTORE`, but their StrongBox KeyMint
+  fails key generation with a plain `ProviderException` (KeyMint
+  `UNKNOWN_ERROR`), not `StrongBoxUnavailableException`, so no store could
+  ever be written on them (#76). When StrongBox was requested and key
+  generation throws `ProviderException`, the half-created key is deleted and
+  the key is created again with `setIsStrongBoxBacked(false)`: still
+  hardware-backed, with the same parameters and authentication rules. Other
+  errors, and a failure in the TEE, are thrown as before; the TEE failure
+  carries the StrongBox error as a suppressed exception. Existing keys are
+  never touched.
+
 ## 6.0.0-dev.10
 
 * android: `delete()` now removes the keystore key even when there is nothing
