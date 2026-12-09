@@ -1,3 +1,17 @@
+## 6.0.0-dev.12
+
+* android: fall back to the TEE when StrongBox cannot create the key, whatever
+  the error. 6.0.0-dev.11 retried only `StrongBoxUnavailableException`, but some
+  devices report `FEATURE_STRONGBOX_KEYSTORE` and their StrongBox KeyMint fails
+  key generation with a plain `ProviderException` (KeyMint `UNKNOWN_ERROR`), so
+  no store could ever be written on them (a vivo device on Android 17, #76).
+  When StrongBox was requested and key generation throws `ProviderException`,
+  the key is created again with `setIsStrongBoxBacked(false)`: still
+  hardware-backed, with the same parameters and authentication rules. Other
+  errors, and a failure in the TEE, are thrown as before; the TEE failure
+  carries the StrongBox error as a suppressed exception. Existing keys are
+  never touched. (#165, thanks @Doe-P)
+
 ## 6.0.0-dev.11
 
 * android: a device that advertises StrongBox but refuses the key now falls back to

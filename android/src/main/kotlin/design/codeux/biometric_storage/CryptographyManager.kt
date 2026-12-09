@@ -27,6 +27,7 @@ import java.io.IOException
 import java.nio.charset.Charset
 import java.security.KeyStore
 import java.security.KeyStoreException
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -184,44 +185,49 @@ class CryptographyManagerImpl(
      * `PlatformException(Unexpected Error)` on the store's first write — the store
      * simply did not work on that device, with nothing to say why.
      *
-     * That refusal is therefore retried once without StrongBox, which is what the
-     * Android Keystore guide prescribes under "Use StrongBox KeyMint" (the reference
-     * for `setIsStrongBoxBacked` itself is silent on it). The retry is safe at this
-     * moment and at no other: nothing was encrypted under the refused key, because it
-     * was never created. A StrongBox key that generates and then misbehaves is a
-     * different problem that this cannot reach, the file being sealed under it by then.
+     * That refusal is not the only one. Other StrongBox implementations fail key
+     * generation with a plain `ProviderException` — a vivo device on Android 17 answers
+     * every StrongBox request with KeyMint `UNKNOWN_ERROR` (#76) — which is the same type
+     * as a failure that has nothing to do with StrongBox, and below API 33 the cause
+     * cannot be classified at all. So whenever StrongBox was requested, any
+     * `ProviderException` is retried once without it, which is what the Android
+     * Keystore guide prescribes under "Use StrongBox KeyMint". A failure unrelated to
+     * StrongBox fails the same way on the retry, and is thrown with the StrongBox error
+     * attached as suppressed.
      *
-     * Only that one exception is retried. A StrongBox that fails key generation with
-     * any other keystore error surfaces as a plain `ProviderException`, the same type
-     * as a failure that has nothing to do with StrongBox, and is *not* caught here: it
-     * still reaches the caller. Retrying every `ProviderException` would repeat failures
-     * that fail identically the second time and cost the caller the real reason.
+     * The retry is safe at this moment and at no other: nothing was encrypted under the
+     * refused key, because it was never created. A StrongBox key that generates and then
+     * misbehaves is a different problem that this cannot reach, the file being sealed
+     * under it by then.
      */
     private fun getOrCreateSecretKey(keyName: String): SecretKey {
         getSecretKey(keyName)?.let { return it }
 
-        // Below API 28 `setIsStrongBoxBacked` is never called, so there is nothing to be
-        // refused — and StrongBoxUnavailableException does not exist here to be caught.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            return generateSecretKey(keyName, allowStrongBox = true)
-        }
-        return try {
-            generateSecretKey(keyName, allowStrongBox = true)
-        } catch (e: StrongBoxUnavailableException) {
-            logger.warn(e) {
-                "StrongBox is advertised but refused $KEY_PREFIX$keyName; " +
-                    "generating it outside StrongBox instead."
+        // if you reach here, then a new SecretKey must be generated for that keyName
+        val keyGenParams = buildKeyGenParams(keyName, forceTee = false)
+        val strongBoxRequested = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            keyGenParams.isStrongBoxBacked
+        try {
+            return generateKey(keyGenParams)
+        } catch (strongBoxError: ProviderException) {
+            // Some devices report FEATURE_STRONGBOX_KEYSTORE, but their StrongBox
+            // KeyMint cannot create this key. It fails with a plain ProviderException
+            // (KeyMint UNKNOWN_ERROR), not StrongBoxUnavailableException. Create the key
+            // in the TEE instead: still hardware-backed, with the same parameters and
+            // user-authentication rules. Anything else is thrown as before.
+            if (!strongBoxRequested) throw strongBoxError
+            logger.warn(strongBoxError) { "StrongBox key generation failed, falling back to TEE" }
+            deleteKey(keyName)
+            try {
+                return generateKey(buildKeyGenParams(keyName, forceTee = true))
+            } catch (teeError: Exception) {
+                teeError.addSuppressed(strongBoxError)
+                throw teeError
             }
-            generateSecretKey(keyName, allowStrongBox = false)
         }
     }
 
-    /**
-     * Builds the spec and generates the key. [allowStrongBox] false appends an override
-     * after [configure], so the retry above can drop StrongBox without the caller's spec
-     * knowing the option exists.
-     */
-    private fun generateSecretKey(keyName: String, allowStrongBox: Boolean): SecretKey {
+    private fun buildKeyGenParams(keyName: String, forceTee: Boolean): KeyGenParameterSpec {
         val paramsBuilder = KeyGenParameterSpec.Builder(
             KEY_PREFIX + keyName,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -232,12 +238,14 @@ class CryptographyManagerImpl(
             setKeySize(KEY_SIZE)
             setUserAuthenticationRequired(true)
             configure()
-            if (!allowStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (forceTee && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 setIsStrongBoxBacked(false)
             }
         }
+        return paramsBuilder.build()
+    }
 
-        val keyGenParams = paramsBuilder.build()
+    private fun generateKey(keyGenParams: KeyGenParameterSpec): SecretKey {
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             ANDROID_KEYSTORE
