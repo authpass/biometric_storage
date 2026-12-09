@@ -18,6 +18,7 @@
 
 package design.codeux.biometric_storage
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
@@ -25,6 +26,7 @@ import java.io.IOException
 import java.nio.charset.Charset
 import java.security.KeyStore
 import java.security.KeyStoreException
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -175,6 +177,30 @@ class CryptographyManagerImpl(
         getSecretKey(keyName)?.let { return it }
 
         // if you reach here, then a new SecretKey must be generated for that keyName
+        val keyGenParams = buildKeyGenParams(keyName, forceTee = false)
+        val strongBoxRequested = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            keyGenParams.isStrongBoxBacked
+        try {
+            return generateKey(keyGenParams)
+        } catch (strongBoxError: ProviderException) {
+            // Some devices report FEATURE_STRONGBOX_KEYSTORE, but their StrongBox
+            // KeyMint cannot create this key. It fails with a plain ProviderException
+            // (KeyMint UNKNOWN_ERROR), not StrongBoxUnavailableException. Create the key
+            // in the TEE instead: still hardware-backed, with the same parameters and
+            // user-authentication rules. Anything else is thrown as before.
+            if (!strongBoxRequested) throw strongBoxError
+            logger.warn(strongBoxError) { "StrongBox key generation failed, falling back to TEE" }
+            deleteKey(keyName)
+            try {
+                return generateKey(buildKeyGenParams(keyName, forceTee = true))
+            } catch (teeError: Exception) {
+                teeError.addSuppressed(strongBoxError)
+                throw teeError
+            }
+        }
+    }
+
+    private fun buildKeyGenParams(keyName: String, forceTee: Boolean): KeyGenParameterSpec {
         val paramsBuilder = KeyGenParameterSpec.Builder(
             KEY_PREFIX + keyName,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -185,9 +211,14 @@ class CryptographyManagerImpl(
             setKeySize(KEY_SIZE)
             setUserAuthenticationRequired(true)
             configure()
+            if (forceTee && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setIsStrongBoxBacked(false)
+            }
         }
+        return paramsBuilder.build()
+    }
 
-        val keyGenParams = paramsBuilder.build()
+    private fun generateKey(keyGenParams: KeyGenParameterSpec): SecretKey {
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             ANDROID_KEYSTORE
