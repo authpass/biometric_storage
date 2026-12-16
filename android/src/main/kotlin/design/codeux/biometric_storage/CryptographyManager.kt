@@ -177,22 +177,25 @@ class CryptographyManagerImpl(
      * The key for [keyName], generated if it is not there yet.
      *
      * A device that advertises `FEATURE_STRONGBOX_KEYSTORE` promises the hardware is
-     * there, not that it will hold *this* key: a StrongBox supports a restricted set of
-     * algorithms and authentication parameters and refuses the rest, throwing
-     * [StrongBoxUnavailableException] out of `generateKey`. That extends
-     * `ProviderException`, so nothing ever forced it to be handled, and unhandled it
-     * reached Flutter as `PlatformException(Unexpected Error)` on the store's first
-     * write — the store simply did not work on that device, with nothing to say why.
+     * there, not that it will hold *this* key. When the keystore answers a StrongBox
+     * request with `HARDWARE_TYPE_UNAVAILABLE`, `generateKey` throws
+     * [StrongBoxUnavailableException]. That extends `ProviderException`, so nothing
+     * ever forced it to be handled, and unhandled it reached Flutter as
+     * `PlatformException(Unexpected Error)` on the store's first write — the store
+     * simply did not work on that device, with nothing to say why.
      *
-     * A refusal is therefore retried once without StrongBox, which is what the platform
-     * documentation for `setIsStrongBoxBacked` prescribes. The retry is safe at this
+     * That refusal is therefore retried once without StrongBox, which is what the
+     * Android Keystore guide prescribes under "Use StrongBox KeyMint" (the reference
+     * for `setIsStrongBoxBacked` itself is silent on it). The retry is safe at this
      * moment and at no other: nothing was encrypted under the refused key, because it
      * was never created. A StrongBox key that generates and then misbehaves is a
      * different problem that this cannot reach, the file being sealed under it by then.
      *
-     * Only the refusal is retried. Anything else that fails to build or generate would
-     * fail identically the second time, and retrying it would cost the caller the real
-     * reason while looking like it had tried something.
+     * Only that one exception is retried. A StrongBox that fails key generation with
+     * any other keystore error surfaces as a plain `ProviderException`, the same type
+     * as a failure that has nothing to do with StrongBox, and is *not* caught here: it
+     * still reaches the caller. Retrying every `ProviderException` would repeat failures
+     * that fail identically the second time and cost the caller the real reason.
      */
     private fun getOrCreateSecretKey(keyName: String): SecretKey {
         getSecretKey(keyName)?.let { return it }
