@@ -1,3 +1,26 @@
+## 6.0.0-dev.11
+
+* android: a device that advertises StrongBox but refuses the key now falls back to
+  generating it outside StrongBox, instead of leaving the store unusable.
+  `FEATURE_STRONGBOX_KEYSTORE` says the hardware exists; it does not promise the
+  StrongBox will accept a given `KeyGenParameterSpec`, and a StrongBox supports only a
+  restricted set of algorithms and authentication parameters. A refusal arrives as
+  `StrongBoxUnavailableException` out of `generateKey`, which extends
+  `ProviderException` — unchecked, so nothing ever forced it to be handled. Unhandled
+  it reached Flutter as `PlatformException(Unexpected Error)` on the store's *first*
+  write, so the store never worked at all on that device and nothing said why.
+
+  The retry costs one refused `generateKey` per key created, and is safe only because
+  of when it happens: the refused key was never created, so nothing was encrypted
+  under it. Nothing else is retried — another failure would fail the same way the
+  second time, and swallowing it would cost the caller the real reason.
+
+  This does **not** address a StrongBox key that generates and then misbehaves on use
+  (#76), nor the `AEADBadTagException` on read reported in #121. Both concern a key
+  the file is already sealed under, which no fallback at creation can reach, and
+  neither has been traced to StrongBox. Deciding against StrongBox up front is a
+  separate, consumer-facing choice (#139).
+
 ## 6.0.0-dev.10
 
 * android: `delete()` now removes the keystore key even when there is nothing
