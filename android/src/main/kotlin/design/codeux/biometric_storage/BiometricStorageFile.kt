@@ -3,6 +3,7 @@ package design.codeux.biometric_storage
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import java.io.File
 import java.io.FileOutputStream
@@ -16,8 +17,23 @@ private val logger = PluginLog
 data class InitOptions(
     val androidAuthenticationValidityDuration: Duration? = null,
     val authenticationRequired: Boolean = true,
-    val androidBiometricOnly: Boolean = true
+    val androidBiometricOnly: Boolean = true,
+    val androidStrongBoxPolicy: StrongBoxPolicy = StrongBoxPolicy.Preferred,
 )
+
+/**
+ * Where a key lives, as far as Android can say: `AndroidKeySecurityLevel` on the Dart
+ * side, which matches on [wireName].
+ */
+enum class KeySecurityLevel(val wireName: String) {
+    StrongBox("strongBox"),
+    TrustedEnvironment("trustedEnvironment"),
+
+    /** In secure hardware, not known which: API 28-30 only, for an unrecorded key. */
+    SecureHardware("secureHardware"),
+    Software("software"),
+    Unknown("unknown"),
+}
 
 class BiometricStorageFile(
     context: Context,
@@ -44,6 +60,15 @@ class BiometricStorageFile(
 
         /** 12 bytes of IV and 16 of tag; a file shorter than this holds no ciphertext. */
         private const val MIN_FILE_LENGTH = 12 + 16
+
+        /**
+         * Whether the store's key was created in StrongBox, recorded when it is created
+         * on API 28-30 — the only releases where StrongBox exists and [KeyInfo] cannot
+         * say whether a key is in it. Holds [RECORD_STRONGBOX] or [RECORD_OTHER].
+         */
+        private const val SUFFIX_KEY_LEVEL = ".keylevel"
+        private const val RECORD_STRONGBOX = "strongBox"
+        private const val RECORD_OTHER = "other"
     }
 
     private val masterKeyName = "${baseName}_master_key"
@@ -51,15 +76,15 @@ class BiometricStorageFile(
     private val fileV2: File
     private val partialFile: File
     private val unreadableFile: File
+    private val keyLevelFile: File
 
-    private val cryptographyManager = CryptographyManager {
+    private val cryptographyManager = CryptographyManagerImpl(
+        strongBoxPolicy = options.androidStrongBoxPolicy,
+        strongBoxAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE),
+        onKeyCreated = ::recordKeyLevel,
+    ) {
         setUserAuthenticationRequired(options.authenticationRequired)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val useStrongBox = context.packageManager.hasSystemFeature(
-                PackageManager.FEATURE_STRONGBOX_KEYSTORE
-            )
-            setIsStrongBoxBacked(useStrongBox)
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (options.androidAuthenticationValidityDuration == null) {
                 setUserAuthenticationParameters(
@@ -88,6 +113,7 @@ class BiometricStorageFile(
         fileV2 = File(baseDir, fileNameV2)
         partialFile = File(baseDir, fileNameV2 + SUFFIX_PARTIAL)
         unreadableFile = File(baseDir, fileNameV2 + SUFFIX_UNREADABLE)
+        keyLevelFile = File(baseDir, fileNameV2 + SUFFIX_KEY_LEVEL)
 
         logger.trace { "Initialized $this with $options" }
 
@@ -210,9 +236,64 @@ class BiometricStorageFile(
     @Synchronized
     fun deleteFile(): Boolean {
         cryptographyManager.deleteKey(masterKeyName)
+        keyLevelFile.delete()
         partialFile.delete()
         unreadableFile.delete()
         return fileV2.delete()
+    }
+
+    /**
+     * Called by [cryptographyManager] right after it created the key. Only API 28-30
+     * needs the record (see [SUFFIX_KEY_LEVEL]). Failing to write it costs precision
+     * in [keySecurityLevel], not the key, so it does not fail the write.
+     */
+    private fun recordKeyLevel(inStrongBox: Boolean) {
+        if (Build.VERSION.SDK_INT !in Build.VERSION_CODES.P..Build.VERSION_CODES.R) {
+            return
+        }
+        try {
+            keyLevelFile.writeText(if (inStrongBox) RECORD_STRONGBOX else RECORD_OTHER)
+        } catch (e: IOException) {
+            logger.warn(e) { "Could not record the key level in $keyLevelFile" }
+        }
+    }
+
+    /**
+     * Where the store's key lives, or null when it has none yet. API 31+ asks the key
+     * itself. Below that [KeyInfo] only says whether the key is in secure hardware:
+     * before API 28 that can only be the TEE, and on API 28-30 the record written when
+     * the key was created tells StrongBox from the TEE, if there is one.
+     */
+    @Synchronized
+    fun keySecurityLevel(): KeySecurityLevel? {
+        val info = cryptographyManager.keyInfo(masterKeyName) ?: return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return when (info.securityLevel) {
+                KeyProperties.SECURITY_LEVEL_STRONGBOX -> KeySecurityLevel.StrongBox
+                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> KeySecurityLevel.TrustedEnvironment
+                KeyProperties.SECURITY_LEVEL_SOFTWARE -> KeySecurityLevel.Software
+                KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE -> KeySecurityLevel.SecureHardware
+                else -> KeySecurityLevel.Unknown
+            }
+        }
+        @Suppress("DEPRECATION")
+        if (!info.isInsideSecureHardware) {
+            return KeySecurityLevel.Software
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return KeySecurityLevel.TrustedEnvironment
+        }
+        val recorded = try {
+            keyLevelFile.takeIf { it.exists() }?.readText()
+        } catch (e: IOException) {
+            logger.warn(e) { "Could not read the key level from $keyLevelFile" }
+            null
+        }
+        return when (recorded) {
+            RECORD_STRONGBOX -> KeySecurityLevel.StrongBox
+            RECORD_OTHER -> KeySecurityLevel.TrustedEnvironment
+            else -> KeySecurityLevel.SecureHardware
+        }
     }
 
     override fun toString(): String {

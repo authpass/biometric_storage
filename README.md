@@ -227,6 +227,55 @@ than this plugin's:
 So if what you need is an authentication that cannot be inherited from an
 earlier one, do not set a duration. Use the pattern below.
 
+### Where the Android key lives
+
+On Android, a store's key is created in the keystore by its first write, in one
+of three places:
+
+* **StrongBox**, a separate tamper-resistant chip that some devices have
+  (Pixel phones since the Pixel 3, among others). It resists physical attacks
+  on the hardware, and is noticeably slower.
+* **The TEE** (trusted execution environment), which Android's compatibility
+  rules have required of devices with a lock screen since Android 7. Like
+  StrongBox, it never lets the key material out,
+  even on a rooted device, and it enforces the authentication the key
+  requires itself.
+* **Software**, on a device with no secure hardware at all: emulators,
+  uncertified devices, and some that launched on Android 6 or earlier. This
+  should not happen on any modern phone.
+
+`androidStrongBoxPolicy` decides whether StrongBox is asked for:
+
+```dart
+StorageFileInitOptions(
+  // preferred (the default): StrongBox if the device has it, else the TEE
+  // never: always the TEE
+  // required: StrongBox or the write fails
+  androidStrongBoxPolicy: AndroidStrongBoxPolicy.preferred,
+)
+```
+
+Under `preferred`, a device that advertises StrongBox but fails to create the
+key in it gets the key in the TEE instead, since otherwise its stores could
+never be written at all. `required` fails that write instead, with a
+`BiometricStorageException` whose code is `androidStrongBoxUnavailable`, and
+it fails the same way on every device without StrongBox, which is most of them.
+
+`androidKeySecurityLevel()` reports where a store's key actually ended up,
+after its first write:
+
+```dart
+final level = await storage.androidKeySecurityLevel();
+if (level == AndroidKeySecurityLevel.software) {
+  // decide whether this device is good enough for your data
+}
+```
+
+Both apply only to a key being created. A store keeps its key, and so its
+level, until `delete()`; changing the policy later changes nothing for a store
+that has been written. Like the authentication duration above, this is fixed at
+creation.
+
 ### The envelope pattern
 
 For: a prompt on every login, *and* the ability to rewrite the secret without

@@ -157,6 +157,15 @@ enum BiometricStorageExceptionCode {
   /// the user or retrying; not a programming error.
   storageFailure,
 
+  /// Android only: [StorageFileInitOptions.androidStrongBoxPolicy] is
+  /// [AndroidStrongBoxPolicy.required], and the store's key could not be
+  /// created in StrongBox — the device has none, or its StrongBox refused.
+  /// Raised by the write that would have created the key. Nothing was written,
+  /// and no key was left behind.
+  ///
+  /// Retrying will usually fail the same way; it is a property of the device.
+  androidStrongBoxUnavailable,
+
   /// Raised before this enum existed, or by a path that has not been
   /// classified. Treat as [storageFailure] for handling purposes.
   unknown,
@@ -194,6 +203,84 @@ class AuthException implements Exception {
   }
 }
 
+/// Whether a new Android key is placed in StrongBox, a separate tamper-resistant
+/// security chip some devices have beside the TEE (the trusted execution
+/// environment every certified device's keystore runs in).
+///
+/// Both keep the key material out of reach of Android itself, even of a rooted
+/// device, and both enforce the authentication a key requires. StrongBox adds
+/// resistance to physical attacks on the hardware and does not depend on the
+/// TEE's software. It is also markedly slower: around 35 ms per keystore
+/// operation has been measured, and every read or write takes several.
+///
+/// Applies only when a key is created, which is the store's first write (or
+/// the first after a [BiometricStorageFile.delete]). An existing key is never
+/// moved, re-checked or deleted, so to apply a different policy to a store that
+/// has a key, delete it and write again. Use
+/// [BiometricStorageFile.androidKeySecurityLevel] to see where a key ended up.
+///
+/// Has no effect on other platforms.
+enum AndroidStrongBoxPolicy {
+  /// Never request StrongBox. The key goes to the TEE.
+  never,
+
+  /// Request StrongBox when the device has it; if StrongBox fails to create
+  /// the key, create it in the TEE instead. The default.
+  ///
+  /// Some devices advertise StrongBox and then fail to create keys in it, so
+  /// without the retry their stores could never be written. The key then
+  /// silently lives in the TEE; check
+  /// [BiometricStorageFile.androidKeySecurityLevel] if that matters.
+  preferred,
+
+  /// Request StrongBox, and fail rather than put the key anywhere else: the
+  /// write that would create it throws a [BiometricStorageException] with
+  /// [BiometricStorageExceptionCode.androidStrongBoxUnavailable].
+  ///
+  /// **That fails on every device without a working StrongBox**, which is most
+  /// Android devices and every one before Android 9. Use it only when keeping
+  /// the data out of StrongBox-less devices is the point.
+  required,
+}
+
+/// Where an Android store's key lives, as reported by
+/// [BiometricStorageFile.androidKeySecurityLevel].
+///
+/// New members may be added in a minor release, so a `switch` over this should
+/// carry a `default` rather than being exhaustive.
+enum AndroidKeySecurityLevel {
+  /// In StrongBox. See [AndroidStrongBoxPolicy].
+  strongBox,
+
+  /// In the TEE: secure hardware, but not StrongBox.
+  trustedEnvironment,
+
+  /// In secure hardware, StrongBox or the TEE, without a way to tell which.
+  ///
+  /// Only on Android 9 to 11 (API 28-30), whose keystore reports whether a key
+  /// is in secure hardware but not in which. The plugin records the answer when
+  /// it creates a key, so this is only reported for keys created by a version
+  /// before 6.0.0-dev.12, or whose record could not be written.
+  secureHardware,
+
+  /// Not in secure hardware at all: the key material is held by Android's
+  /// keystore service in ordinary memory and storage. It can be copied off a
+  /// rooted or compromised device, and the authentication the key requires is
+  /// enforced only by software that root can bypass.
+  ///
+  /// **This should not happen on any modern Android phone.** Android's
+  /// compatibility requirements (CDD section 9.11) require a keystore backed by
+  /// secure hardware on every device with a secure lock screen since Android
+  /// 7.0, and Android 15 requires it of every phone, tablet, TV and car. The
+  /// exemption is a device that launched on an older version and was upgraded,
+  /// unless it has a fingerprint sensor. What remains are emulators, uncertified
+  /// devices, and devices that launched on Android 6 or earlier.
+  software,
+
+  /// The platform reported a level this version of the plugin does not know.
+  unknown,
+}
+
 class StorageFileInitOptions {
   StorageFileInitOptions({
     Duration? androidAuthenticationValidityDuration,
@@ -207,6 +294,7 @@ class StorageFileInitOptions {
     this.androidBiometricOnly = true,
     this.darwinBiometricOnly = true,
     this.darwinKeychainAccessGroup,
+    this.androidStrongBoxPolicy = AndroidStrongBoxPolicy.preferred,
   }) : androidAuthenticationValidityDuration =
            androidAuthenticationValidityDuration ??
            (authenticationValidityDurationSeconds <= 0
@@ -275,6 +363,11 @@ class StorageFileInitOptions {
   /// https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps
   final String? darwinKeychainAccessGroup;
 
+  /// Only for Android: whether a new key is placed in StrongBox. Like the other
+  /// key parameters it applies only when the store's key is created. See
+  /// [AndroidStrongBoxPolicy].
+  final AndroidStrongBoxPolicy androidStrongBoxPolicy;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
     'androidAuthenticationValidityDurationSeconds':
         androidAuthenticationValidityDuration?.inSeconds,
@@ -286,6 +379,7 @@ class StorageFileInitOptions {
     'androidBiometricOnly': androidBiometricOnly,
     'darwinBiometricOnly': darwinBiometricOnly,
     'darwinKeychainAccessGroup': darwinKeychainAccessGroup,
+    'androidStrongBoxPolicy': androidStrongBoxPolicy.name,
   };
 }
 
@@ -429,6 +523,13 @@ abstract class BiometricStorage extends PlatformInterface {
   /// when there was not — disposing twice is not an error on any platform.
   @protected
   Future<bool> dispose(String name, PromptInfo promptInfo);
+
+  /// Where the key of [name] lives on Android; `null` on every other platform,
+  /// which is what this default answers. Has a body so that implementations
+  /// written before it existed keep compiling.
+  @protected
+  Future<AndroidKeySecurityLevel?> androidKeySecurityLevel(String name) async =>
+      null;
 }
 
 class MethodChannelBiometricStorage extends BiometricStorage {
@@ -595,6 +696,21 @@ class MethodChannelBiometricStorage extends BiometricStorage {
     return disposed ?? false;
   }
 
+  @override
+  Future<AndroidKeySecurityLevel?> androidKeySecurityLevel(String name) async {
+    if (kIsWeb || operatingSystem != 'android') {
+      return null;
+    }
+    final level = await _transformErrors(
+      _channel.invokeMethod<String>('androidKeySecurityLevel', {'name': name}),
+    );
+    if (level == null) {
+      return null;
+    }
+    return AndroidKeySecurityLevel.values.asNameMap()[level] ??
+        AndroidKeySecurityLevel.unknown;
+  }
+
   Map<String, dynamic> _promptInfoForCurrentPlatform(PromptInfo promptInfo) =>
       switch (operatingSystem) {
         // Don't expose Android configurations to other platforms.
@@ -623,6 +739,15 @@ class MethodChannelBiometricStorage extends BiometricStorage {
             error,
             stackTrace,
           );
+          if (error.code == 'AndroidStrongBoxUnavailable') {
+            return Future<T>.error(
+              BiometricStorageException(
+                error.message ?? error.code,
+                code: BiometricStorageExceptionCode.androidStrongBoxUnavailable,
+              ),
+              stackTrace,
+            );
+          }
           if (error.code.startsWith('AuthError:')) {
             return Future<T>.error(
               AuthException(
@@ -692,6 +817,20 @@ class BiometricStorageFile {
   Future<void> delete({PromptInfo? promptInfo}) {
     _checkNotDisposed('delete');
     return _plugin.delete(name, promptInfo ?? defaultPromptInfo);
+  }
+
+  /// Where this store's key lives, on Android. Never prompts.
+  ///
+  /// `null` on every other platform, and on Android while the store has no key:
+  /// a key is created by the first write, and removed again by [delete]. So
+  /// call this after a write to learn where
+  /// [StorageFileInitOptions.androidStrongBoxPolicy] put the key.
+  ///
+  /// It reports the key that exists, whatever options the store was opened
+  /// with now, including keys created by earlier versions of the plugin.
+  Future<AndroidKeySecurityLevel?> androidKeySecurityLevel() {
+    _checkNotDisposed('query');
+    return _plugin.androidKeySecurityLevel(name);
   }
 
   /// Forgets this storage's initialization, **without touching its content**.

@@ -197,9 +197,7 @@ class BiometricStoragePlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
             // "Unexpected Error"; keep that code now that they run on the
             // worker, so a caller's `on PlatformException` sees what it always
             // did rather than an AuthException from a store with no prompt.
-            val resultUnexpected: (Throwable) -> Unit = { e ->
-                result.error("Unexpected Error", e.message, e.toCompleteString())
-            }
+            val resultUnexpected: (Throwable) -> Unit = { e -> result.errorFor(e) }
 
             @UiThread
             fun BiometricStorageFile.withAuth(
@@ -295,6 +293,9 @@ class BiometricStoragePlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                     androidAuthenticationValidityDuration = (it["androidAuthenticationValidityDurationSeconds"] as Int?)?.seconds,
                     authenticationRequired = it["authenticationRequired"] as Boolean,
                     androidBiometricOnly = it["androidBiometricOnly"] as Boolean,
+                    androidStrongBoxPolicy = StrongBoxPolicy.fromArgument(
+                        it["androidStrongBoxPolicy"] as String?
+                    ),
                 )
             } ?: InitOptions()
 
@@ -392,15 +393,36 @@ class BiometricStoragePlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                     }
                 }
 
+                // Metadata only, so never a prompt; on the worker because it is a
+                // keystore round trip, queued behind any write that creates the key.
+                "androidKeySecurityLevel" -> withStorage {
+                    workerOrElse(resultUnexpected) {
+                        val level = keySecurityLevel()
+                        ui(resultError) { result.success(level?.wireName) }
+                    }
+                }
+
                 else -> result.notImplemented()
             }
         } catch (e: MethodCallException) {
             logger.error(e) { "Error while processing method call ${call.method}" }
             result.error(e.errorCode, e.errorMessage, e.errorDetails)
         } catch (e: Exception) {
+            // A CryptoObject store creates its key here, on the main thread, before
+            // the prompt — so a StrongBox refusal arrives here as well as on the worker.
             logger.error(e) { "Error while processing method call '${call.method}'" }
-            result.error("Unexpected Error", e.message, e.toCompleteString())
+            result.errorFor(e)
         }
+    }
+
+    /**
+     * Answers [this] with the failure [e]: a [StrongBoxRequiredException] under its own
+     * code, anything else as "Unexpected Error", which is what callers have always seen.
+     */
+    private fun Result.errorFor(e: Throwable) = when (e) {
+        is StrongBoxRequiredException ->
+            error(StrongBoxRequiredException.CODE, e.message, e.toCompleteString())
+        else -> error("Unexpected Error", e.message, e.toCompleteString())
     }
 
     @AnyThread
