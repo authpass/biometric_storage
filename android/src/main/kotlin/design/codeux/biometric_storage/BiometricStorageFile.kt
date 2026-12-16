@@ -80,8 +80,10 @@ class BiometricStorageFile(
 
     private val cryptographyManager = CryptographyManagerImpl(
         strongBoxPolicy = options.androidStrongBoxPolicy,
-        strongBoxAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+        strongBoxAvailable = isStrongBoxAvailable(
+            Build.VERSION.SDK_INT,
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE),
+        ),
         onKeyCreated = ::recordKeyLevel,
     ) {
         setUserAuthenticationRequired(options.authenticationRequired)

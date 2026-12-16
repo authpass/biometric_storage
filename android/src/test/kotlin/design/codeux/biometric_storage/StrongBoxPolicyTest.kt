@@ -166,6 +166,17 @@ class StrongBoxPolicyTest {
     }
 
     @Test
+    fun `StrongBox is not believed on Android 9, whose AES generator ignores the request`() {
+        // API 28 declares the feature on a Pixel 3, and generateKey succeeds there
+        // with a StrongBox request it never forwarded: the key is in the TEE.
+        assertFalse(isStrongBoxAvailable(sdkInt = 28, hasStrongBoxFeature = true))
+        assertTrue(isStrongBoxAvailable(sdkInt = 29, hasStrongBoxFeature = true))
+        assertTrue(isStrongBoxAvailable(sdkInt = 36, hasStrongBoxFeature = true))
+        assertFalse(isStrongBoxAvailable(sdkInt = 36, hasStrongBoxFeature = false))
+        assertFalse(isStrongBoxAvailable(sdkInt = 23, hasStrongBoxFeature = false))
+    }
+
+    @Test
     fun `the Dart wire values parse, and a missing one means preferred`() {
         assertEquals(StrongBoxPolicy.Never, StrongBoxPolicy.fromArgument("never"))
         assertEquals(StrongBoxPolicy.Preferred, StrongBoxPolicy.fromArgument("preferred"))

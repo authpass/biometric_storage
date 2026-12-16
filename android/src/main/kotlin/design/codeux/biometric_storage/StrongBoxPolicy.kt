@@ -40,6 +40,25 @@ class StrongBoxRequiredException(message: String, cause: Throwable? = null) :
     }
 }
 
+/**
+ * The first API level on which a StrongBox request for this plugin's key means
+ * anything: Android 10. `setIsStrongBoxBacked` exists from API 28, but Android 9's
+ * `AndroidKeyStoreKeyGeneratorSpi`, which generates AES keys, never reads it. It
+ * passes `flags = 0` to the keystore, so the key is created in the TEE and the call
+ * succeeds. Only the key *pair* generator honored the request there. Android 10 added
+ * `FLAG_STRONGBOX` and `StrongBoxUnavailableException` to the symmetric generator.
+ */
+const val STRONGBOX_MIN_SDK = 29
+
+/**
+ * Whether StrongBox may be asked for at all, and its answer believed: the device
+ * declares `FEATURE_STRONGBOX_KEYSTORE` ([hasStrongBoxFeature]) and runs
+ * [STRONGBOX_MIN_SDK] or later. Treating Android 9 as having StrongBox would let
+ * [StrongBoxPolicy.Required] succeed with a TEE key, and record that key as StrongBox.
+ */
+fun isStrongBoxAvailable(sdkInt: Int, hasStrongBoxFeature: Boolean): Boolean =
+    sdkInt >= STRONGBOX_MIN_SDK && hasStrongBoxFeature
+
 /** A key just created, and whether it was created with a StrongBox request that succeeded. */
 data class CreatedKey<K>(val key: K, val inStrongBox: Boolean)
 
@@ -47,8 +66,8 @@ data class CreatedKey<K>(val key: K, val inStrongBox: Boolean)
  * The decision of where a new key goes, apart from the keystore, so that it can be
  * tested on a plain JVM where no key can be generated.
  *
- * [strongBoxAvailable] is whether StrongBox may be asked for at all: API 28+ and
- * `FEATURE_STRONGBOX_KEYSTORE`. [generate] creates the key with or without a
+ * [strongBoxAvailable] is whether StrongBox may be asked for at all, which is
+ * [isStrongBoxAvailable]. [generate] creates the key with or without a
  * StrongBox request. [onStrongBoxFailure] runs after any failed StrongBox attempt,
  * before anything else happens, to log it and clear what it may have left.
  *

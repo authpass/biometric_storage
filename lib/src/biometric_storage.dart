@@ -213,6 +213,11 @@ class AuthException implements Exception {
 /// TEE's software. It is also markedly slower: around 35 ms per keystore
 /// operation has been measured, and every read or write takes several.
 ///
+/// StrongBox is used from Android 10 (API 29). Android 9 introduced it, but its
+/// keystore ignores a StrongBox request for the kind of key this plugin creates
+/// and silently puts the key in the TEE, so the plugin treats Android 9 as
+/// having no StrongBox.
+///
 /// Applies only when a key is created, which is the store's first write (or
 /// the first after a [BiometricStorageFile.delete]). An existing key is never
 /// moved, re-checked or deleted, so to apply a different policy to a store that
@@ -238,7 +243,7 @@ enum AndroidStrongBoxPolicy {
   /// [BiometricStorageExceptionCode.androidStrongBoxUnavailable].
   ///
   /// **That fails on every device without a working StrongBox**, which is most
-  /// Android devices and every one before Android 9. Use it only when keeping
+  /// Android devices and every one before Android 10. Use it only when keeping
   /// the data out of StrongBox-less devices is the point.
   required,
 }

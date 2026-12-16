@@ -7,6 +7,11 @@
   whose code is the new `androidStrongBoxUnavailable` rather than put the key
   anywhere else. `never` is what #139 asked for. Like every other key
   parameter it applies only when the key is created.
+* android: StrongBox is no longer requested on Android 9 (API 28). Its keystore
+  ignores the request for AES keys and creates the key in the TEE without an
+  error, so nothing changes about where those keys live, but `required` now
+  fails there instead of accepting a TEE key, and `androidKeySecurityLevel()`
+  reports such a key as `trustedEnvironment`.
 * android: new `BiometricStorageFile.androidKeySecurityLevel()` reports where a
   store's key lives: `strongBox`, `trustedEnvironment`, `software`, or, on
   Android 9 to 11 for a key created before this version, `secureHardware`.

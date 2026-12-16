@@ -259,7 +259,9 @@ Under `preferred`, a device that advertises StrongBox but fails to create the
 key in it gets the key in the TEE instead, since otherwise its stores could
 never be written at all. `required` fails that write instead, with a
 `BiometricStorageException` whose code is `androidStrongBoxUnavailable`, and
-it fails the same way on every device without StrongBox, which is most of them.
+it fails the same way on every device without StrongBox, which is most of them,
+and on every device before Android 10: Android 9 has StrongBox, but ignores a
+request to put this kind of key in it.
 
 `androidKeySecurityLevel()` reports where a store's key actually ended up,
 after its first write:
