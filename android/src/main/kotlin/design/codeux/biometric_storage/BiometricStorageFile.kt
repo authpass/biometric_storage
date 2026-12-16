@@ -257,6 +257,9 @@ class BiometricStorageFile(
             keyLevelFile.writeText(if (inStrongBox) RECORD_STRONGBOX else RECORD_OTHER)
         } catch (e: IOException) {
             logger.warn(e) { "Could not record the key level in $keyLevelFile" }
+            // A record left by an earlier key, one that vanished without
+            // deleteFile, would otherwise describe this one.
+            keyLevelFile.delete()
         }
     }
 

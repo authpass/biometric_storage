@@ -249,7 +249,7 @@ of three places:
 ```dart
 StorageFileInitOptions(
   // preferred (the default): StrongBox if the device has it, else the TEE
-  // never: always the TEE
+  // never: never StrongBox (the TEE, or software where there is no TEE)
   // required: StrongBox or the write fails
   androidStrongBoxPolicy: AndroidStrongBoxPolicy.preferred,
 )

@@ -226,7 +226,8 @@ class AuthException implements Exception {
 ///
 /// Has no effect on other platforms.
 enum AndroidStrongBoxPolicy {
-  /// Never request StrongBox. The key goes to the TEE.
+  /// Never request StrongBox. The key goes to the TEE, or into software on a
+  /// device without secure hardware (see [AndroidKeySecurityLevel.software]).
   never,
 
   /// Request StrongBox when the device has it; if StrongBox fails to create
@@ -264,8 +265,11 @@ enum AndroidKeySecurityLevel {
   ///
   /// Only on Android 9 to 11 (API 28-30), whose keystore reports whether a key
   /// is in secure hardware but not in which. The plugin records the answer when
-  /// it creates a key, so this is only reported for keys created by a version
-  /// before 6.0.0-dev.12, or whose record could not be written.
+  /// it creates a key, so this is only reported for a key without that record:
+  /// one created by a version before 6.0.0-dev.12, one created before the
+  /// device was upgraded to Android 9, or one whose record could not be
+  /// written. The answer is cautious rather than wrong; some of those keys are
+  /// certainly in the TEE.
   secureHardware,
 
   /// Not in secure hardware at all: the key material is held by Android's
