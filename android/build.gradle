@@ -34,6 +34,7 @@ android {
 
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
+        test.java.srcDirs += 'src/test/kotlin'
     }
     // No consumerProguardFiles: this plugin references nothing R8 cannot find,
     // so it has no rules to hand its consumers. Declaring the mechanism against
@@ -92,4 +93,8 @@ dependencies {
     // both here, both facades, and neither had a provider — so every call was
     // discarded, and R8 failed on the logback classes kotlin-logging names.
     implementation "androidx.biometric:biometric:$biometric_version"
+
+    // Plain JVM tests of logic kept free of Android classes, such as the StrongBox
+    // policy. Run from example/android: ./gradlew :biometric_storage:testDebugUnitTest
+    testImplementation "junit:junit:4.13.2"
 }

@@ -82,6 +82,12 @@ jobs:
             gnome-keyring dbus-x11 xvfb
       - name: Build for ${{ matrix.buildcommand }}
         run: cd example && flutter build ${{ matrix.buildcommand }} ${{ matrix.buildargs }}
+      # The plugin's plain JVM tests (android/src/test), such as the StrongBox
+      # policy, whose failure cases no device produces on demand. After the
+      # build, which is what generates the example's Gradle setup.
+      - name: Run the Android JVM unit tests
+        if: matrix.buildcommand == 'appbundle'
+        run: cd example/android && ./gradlew :biometric_storage:testDebugUnitTest
       # The only place the Linux implementation is ever executed. Everything
       # else about it — the forceInit bookkeeping, the GHashTable lifetime, the
       # response sites — is verified by compiling and reading. libsecret needs a

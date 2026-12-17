@@ -20,6 +20,7 @@ package design.codeux.biometric_storage
 
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.io.File
@@ -30,6 +31,7 @@ import java.security.KeyStoreException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
 private val logger = PluginLog
@@ -63,13 +65,20 @@ interface CryptographyManager {
 
 }
 
-fun CryptographyManager(configure: KeyGenParameterSpec.Builder.() -> Unit): CryptographyManagerImpl = CryptographyManagerImpl(configure)
-
 @Suppress("ArrayInDataClass")
 data class EncryptedData(val encryptedPayload: ByteArray)
 
+/**
+ * [configure] adds the caller's parameters to every new key; whether it goes to
+ * StrongBox is decided here from [strongBoxPolicy] and [strongBoxAvailable], and set
+ * after [configure]. [onKeyCreated] is told, after each key created, whether it was
+ * created with a StrongBox request that succeeded.
+ */
 class CryptographyManagerImpl(
-    private val configure: KeyGenParameterSpec.Builder.() -> Unit
+    private val strongBoxPolicy: StrongBoxPolicy,
+    private val strongBoxAvailable: Boolean,
+    private val onKeyCreated: (inStrongBox: Boolean) -> Unit,
+    private val configure: KeyGenParameterSpec.Builder.() -> Unit,
 ) :
     CryptographyManager {
 
@@ -184,44 +193,44 @@ class CryptographyManagerImpl(
      * `PlatformException(Unexpected Error)` on the store's first write — the store
      * simply did not work on that device, with nothing to say why.
      *
-     * That refusal is therefore retried once without StrongBox, which is what the
-     * Android Keystore guide prescribes under "Use StrongBox KeyMint" (the reference
-     * for `setIsStrongBoxBacked` itself is silent on it). The retry is safe at this
-     * moment and at no other: nothing was encrypted under the refused key, because it
-     * was never created. A StrongBox key that generates and then misbehaves is a
-     * different problem that this cannot reach, the file being sealed under it by then.
+     * That refusal is not the only one. Other StrongBox implementations fail key
+     * generation with a plain `ProviderException` — a vivo device on Android 17 answers
+     * every StrongBox request with KeyMint `UNKNOWN_ERROR` (#76). Under
+     * [StrongBoxPolicy.Preferred] any of them is retried once without StrongBox, which
+     * is what the Android Keystore guide prescribes under "Use StrongBox KeyMint";
+     * under [StrongBoxPolicy.Required] it is reported instead. The decision itself is
+     * [createKeyWithStrongBoxPolicy], where the reasoning is spelled out.
      *
-     * Only that one exception is retried. A StrongBox that fails key generation with
-     * any other keystore error surfaces as a plain `ProviderException`, the same type
-     * as a failure that has nothing to do with StrongBox, and is *not* caught here: it
-     * still reaches the caller. Retrying every `ProviderException` would repeat failures
-     * that fail identically the second time and cost the caller the real reason.
+     * The retry is safe at this moment and at no other: nothing was encrypted under the
+     * refused key, because it was never created. A StrongBox key that generates and then
+     * misbehaves is a different problem that this cannot reach, the file being sealed
+     * under it by then.
      */
     private fun getOrCreateSecretKey(keyName: String): SecretKey {
         getSecretKey(keyName)?.let { return it }
 
-        // Below API 28 `setIsStrongBoxBacked` is never called, so there is nothing to be
-        // refused — and StrongBoxUnavailableException does not exist here to be caught.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            return generateSecretKey(keyName, allowStrongBox = true)
-        }
-        return try {
-            generateSecretKey(keyName, allowStrongBox = true)
-        } catch (e: StrongBoxUnavailableException) {
-            logger.warn(e) {
-                "StrongBox is advertised but refused $KEY_PREFIX$keyName; " +
-                    "generating it outside StrongBox instead."
-            }
-            generateSecretKey(keyName, allowStrongBox = false)
-        }
+        // if you reach here, then a new SecretKey must be generated for that keyName
+        val created = createKeyWithStrongBoxPolicy(
+            policy = strongBoxPolicy,
+            strongBoxAvailable = strongBoxAvailable,
+            generate = { strongBox -> generateKey(buildKeyGenParams(keyName, strongBox)) },
+            onStrongBoxFailure = { e ->
+                logger.warn(e) { "StrongBox could not create $KEY_PREFIX$keyName ($strongBoxPolicy)." }
+                // Not needed by any keystore whose source is readable (API 28-30 clean
+                // up in the generator, 31+ keep no partial state), but cheap, and the
+                // alias has to be free for the retry.
+                deleteKey(keyName)
+            },
+        )
+        onKeyCreated(created.inStrongBox)
+        return created.key
     }
 
     /**
-     * Builds the spec and generates the key. [allowStrongBox] false appends an override
-     * after [configure], so the retry above can drop StrongBox without the caller's spec
-     * knowing the option exists.
+     * The spec for a new key. [strongBox] is set after [configure], so the caller's
+     * spec never decides it.
      */
-    private fun generateSecretKey(keyName: String, allowStrongBox: Boolean): SecretKey {
+    private fun buildKeyGenParams(keyName: String, strongBox: Boolean): KeyGenParameterSpec {
         val paramsBuilder = KeyGenParameterSpec.Builder(
             KEY_PREFIX + keyName,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -232,12 +241,24 @@ class CryptographyManagerImpl(
             setKeySize(KEY_SIZE)
             setUserAuthenticationRequired(true)
             configure()
-            if (!allowStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                setIsStrongBoxBacked(false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setIsStrongBoxBacked(strongBox)
             }
         }
+        return paramsBuilder.build()
+    }
 
-        val keyGenParams = paramsBuilder.build()
+    /**
+     * What the keystore reports about the key for [keyName], or null when there is no
+     * such key. Metadata only: it needs no authentication, and never prompts.
+     */
+    fun keyInfo(keyName: String): KeyInfo? {
+        val key = getSecretKey(keyName) ?: return null
+        val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
+        return factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+    }
+
+    private fun generateKey(keyGenParams: KeyGenParameterSpec): SecretKey {
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             ANDROID_KEYSTORE

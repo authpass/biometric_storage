@@ -391,6 +391,82 @@ void main() {
     expect(await file.dispose(), isFalse);
   });
 
+  group('android key security level', () {
+    /// [freshStore] with a StrongBox policy of its own.
+    Future<BiometricStorageFile> storeWithPolicy(
+      String label,
+      AndroidStrongBoxPolicy policy,
+    ) async {
+      final name =
+          'integration_${label}_${DateTime.now().microsecondsSinceEpoch}';
+      final file = await storage.getStorage(
+        name,
+        options: StorageFileInitOptions(
+          authenticationRequired: false,
+          androidStrongBoxPolicy: policy,
+        ),
+      );
+      addTearDown(() => file.delete());
+      return file;
+    }
+
+    testWidgets('there is no level before the first write, nor after delete', (
+      tester,
+    ) async {
+      final file = await storeWithPolicy('level_lifecycle', .preferred);
+      expect(await file.androidKeySecurityLevel(), isNull);
+
+      await file.write('value');
+      final level = await file.androidKeySecurityLevel();
+      expect(level, isNotNull);
+      // A known level: unknown would mean the Kotlin wire names and the Dart
+      // enum have drifted apart, and secureHardware cannot be reported for a
+      // key this version created.
+      expect(level, isNot(AndroidKeySecurityLevel.unknown));
+      expect(level, isNot(AndroidKeySecurityLevel.secureHardware));
+
+      await file.delete();
+      expect(await file.androidKeySecurityLevel(), isNull);
+    });
+
+    testWidgets('never keeps the key out of StrongBox', (tester) async {
+      final file = await storeWithPolicy('level_never', .never);
+      await file.write('value');
+      final level = await file.androidKeySecurityLevel();
+      expect(level, isNotNull);
+      expect(level, isNot(AndroidKeySecurityLevel.strongBox));
+      expect(await file.read(), 'value');
+    });
+
+    testWidgets('required puts the key in StrongBox, or writes nothing', (
+      tester,
+    ) async {
+      // Which branch runs depends on the device: an emulator has no
+      // StrongBox, a Pixel 3 or later does.
+      final file = await storeWithPolicy('level_required', .required);
+      try {
+        await file.write('value');
+      } on BiometricStorageException catch (e) {
+        expect(
+          e.code,
+          BiometricStorageExceptionCode.androidStrongBoxUnavailable,
+        );
+        expect(await file.read(), isNull, reason: 'nothing was written');
+        expect(
+          await file.androidKeySecurityLevel(),
+          isNull,
+          reason: 'no key was left behind',
+        );
+        return;
+      }
+      expect(
+        await file.androidKeySecurityLevel(),
+        AndroidKeySecurityLevel.strongBox,
+      );
+      expect(await file.read(), 'value');
+    });
+  }, skip: !Platform.isAndroid);
+
   group('the envelope pattern', () {
     /// Exercises `EnvelopeStore` from `lib/envelope_example.dart` against the
     /// real backends. This is the README's recommended answer to #129, #108

@@ -289,7 +289,99 @@ void main() {
     // group above needs no such guard.
   }, skip: Platform.isWindows ? 'no method channel on windows' : false);
 
+  group('AndroidStrongBoxUnavailable translation', () {
+    test('becomes a BiometricStorageException carrying the code', () async {
+      // Raised by the write that would create a key under
+      // AndroidStrongBoxPolicy.required. It is not an authentication outcome,
+      // so it must not arrive as an AuthException, nor stay a bare
+      // PlatformException a caller would have to match by string.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (methodCall) async {
+            if (methodCall.method == 'init') {
+              return true;
+            }
+            if (methodCall.method == 'write') {
+              throw PlatformException(
+                code: 'AndroidStrongBoxUnavailable',
+                message: 'no StrongBox',
+              );
+            }
+            throw PlatformException(code: 'NotImplemented');
+          });
+      final storage = await BiometricStorage().getStorage('x');
+      await expectLater(
+        storage.write('secret'),
+        throwsA(
+          isA<BiometricStorageException>()
+              .having(
+                (e) => e.code,
+                'code',
+                BiometricStorageExceptionCode.androidStrongBoxUnavailable,
+              )
+              .having((e) => e.message, 'message', 'no StrongBox'),
+        ),
+      );
+    });
+    // Not on a Windows host, for the reason given on the AuthError group.
+  }, skip: Platform.isWindows ? 'no method channel on windows' : false);
+
+  group('androidKeySecurityLevel', () {
+    test('answers null off Android without asking the platform', () async {
+      final asked = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (methodCall) async {
+            asked.add(methodCall.method);
+            if (methodCall.method == 'init') {
+              return true;
+            }
+            throw PlatformException(code: 'NotImplemented');
+          });
+      final storage = await BiometricStorage().getStorage('x');
+      expect(await storage.androidKeySecurityLevel(), isNull);
+      expect(asked, ['init']);
+    });
+
+    test('a disposed file refuses it', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (methodCall) async {
+            if (methodCall.method == 'init' || methodCall.method == 'dispose') {
+              return true;
+            }
+            throw PlatformException(code: 'NotImplemented');
+          });
+      final storage = await BiometricStorage().getStorage('x');
+      await storage.dispose();
+      expect(storage.androidKeySecurityLevel, throwsStateError);
+    });
+  }, skip: Platform.isWindows ? 'no method channel on windows' : false);
+
   group('StorageFileInitOptions', () {
+    test('asks for StrongBox where available by default', () {
+      expect(
+        StorageFileInitOptions().toJson()['androidStrongBoxPolicy'],
+        'preferred',
+      );
+    });
+
+    test('sends each StrongBox policy under the name Android parses', () {
+      // StrongBoxPolicy.fromArgument on the Kotlin side refuses any other
+      // value, so a rename here fails every getStorage on Android.
+      expect(
+        {
+          for (final policy in AndroidStrongBoxPolicy.values) ...{
+            policy: StorageFileInitOptions(
+              androidStrongBoxPolicy: policy,
+            ).toJson()['androidStrongBoxPolicy'],
+          },
+        },
+        {
+          AndroidStrongBoxPolicy.never: 'never',
+          AndroidStrongBoxPolicy.preferred: 'preferred',
+          AndroidStrongBoxPolicy.required: 'required',
+        },
+      );
+    });
+
     test('omits the keychain access group by default', () {
       expect(
         StorageFileInitOptions().toJson()['darwinKeychainAccessGroup'],

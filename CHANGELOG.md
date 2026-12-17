@@ -1,3 +1,41 @@
+## 6.0.0-dev.12
+
+* android: new `StorageFileInitOptions.androidStrongBoxPolicy` decides whether
+  a store's key is placed in StrongBox: `preferred` (the default, and the
+  behavior so far, with the fallback below), `never`, or `required`, which
+  fails the write that would create the key with a `BiometricStorageException`
+  whose code is the new `androidStrongBoxUnavailable` rather than put the key
+  anywhere else. `never` is what #139 asked for. Like every other key
+  parameter it applies only when the key is created.
+* android: StrongBox is no longer requested on Android 9 (API 28). Its keystore
+  ignores the request for AES keys and creates the key in the TEE without an
+  error, so nothing changes about where those keys live, but `required` now
+  fails there instead of accepting a TEE key, and `androidKeySecurityLevel()`
+  reports such a key as `trustedEnvironment`.
+* android: new `BiometricStorageFile.androidKeySecurityLevel()` reports where a
+  store's key lives: `strongBox`, `trustedEnvironment`, `software`, or, on
+  Android 9 to 11 for a key created before this version, `secureHardware`.
+  Until now no app could learn this, so a key that fell back from StrongBox,
+  or one in software on a device without secure hardware, did so silently.
+  `null` before the first write and on other platforms. To answer it on
+  Android 9 to 11, whose keystore cannot tell StrongBox from the TEE, the
+  plugin now records where it created a key in a small file beside the store,
+  removed with it.
+* `BiometricStorage` has a new protected method, `androidKeySecurityLevel`,
+  with a default body answering `null`, so existing implementations of the
+  platform interface keep compiling.
+* android: fall back to the TEE when StrongBox cannot create the key, whatever
+  the error. 6.0.0-dev.11 retried only `StrongBoxUnavailableException`, but some
+  devices report `FEATURE_STRONGBOX_KEYSTORE` and their StrongBox KeyMint fails
+  key generation with a plain `ProviderException` (KeyMint `UNKNOWN_ERROR`), so
+  no store could ever be written on them (a vivo device on Android 17, #76).
+  When StrongBox was requested and key generation throws `ProviderException`,
+  the key is created again with `setIsStrongBoxBacked(false)`: still
+  hardware-backed, with the same parameters and authentication rules. Other
+  errors, and a failure in the TEE, are thrown as before; the TEE failure
+  carries the StrongBox error as a suppressed exception. Existing keys are
+  never touched. (#165, thanks @Doe-P)
+
 ## 6.0.0-dev.11
 
 * android: a device that advertises StrongBox but refuses the key now falls back to
