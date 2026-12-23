@@ -244,6 +244,10 @@ class CryptographyManagerImpl(
      * The two exceptions let through say nothing about StrongBox: the key wants an
      * authentication first, or the enrolled biometrics changed. Both extend
      * [InvalidKeyException], and the caller meets them again when it uses the key.
+     *
+     * A key that answers with either is accepted untested, so for a store with a
+     * validity duration, outside its window, this checks nothing. Nor does it see a
+     * failure that shows only when the encryption finishes, or when decrypting.
      */
     private fun checkUsable(key: SecretKey) {
         try {
