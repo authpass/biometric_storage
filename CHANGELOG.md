@@ -1,3 +1,14 @@
+## Unreleased
+
+* android: also fall back to the TEE when StrongBox creates the key but then
+  fails to use it. A new StrongBox key is now tried once before anything is
+  encrypted with it. If that fails, the key is deleted and created again outside
+  StrongBox; under `AndroidStrongBoxPolicy.required` the write fails with
+  `androidStrongBoxUnavailable`. Until now the unusable key stayed behind, and
+  every later write failed on it with an `InvalidKeyException`. A key that
+  already existed is never touched, so a store stuck on one needs `delete()`
+  first.
+
 ## 6.0.0-dev.12
 
 * android: new `StorageFileInitOptions.androidStrongBoxPolicy` decides whether

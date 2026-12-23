@@ -1,6 +1,7 @@
 package design.codeux.biometric_storage
 
 import java.io.IOException
+import java.security.InvalidKeyException
 import java.security.ProviderException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +24,7 @@ class StrongBoxPolicyTest {
         private val otherFailure: Exception? = null,
     ) {
         val attempts = mutableListOf<Boolean>()
-        val failuresSeen = mutableListOf<ProviderException>()
+        val failuresSeen = mutableListOf<Exception>()
 
         fun generate(strongBox: Boolean): String {
             attempts += strongBox
@@ -61,6 +62,31 @@ class StrongBoxPolicyTest {
         assertEquals(CreatedKey("tee-key", inStrongBox = false), created)
         assertEquals(listOf(true, false), g.attempts)
         assertEquals(listOf(refusal), g.failuresSeen)
+    }
+
+    @Test
+    fun `preferred retries when the new StrongBox key cannot be used`() {
+        val failure = InvalidKeyException("Keystore operation failed")
+        val g = Generator(strongBoxFailure = failure)
+        val created = g.create(StrongBoxPolicy.Preferred)
+        assertEquals(CreatedKey("tee-key", inStrongBox = false), created)
+        assertEquals(listOf(true, false), g.attempts)
+        // The cleanup ran, so the unusable key is not picked up by the next write.
+        assertEquals(listOf(failure), g.failuresSeen)
+    }
+
+    @Test
+    fun `required reports a new StrongBox key that cannot be used`() {
+        val failure = InvalidKeyException("Keystore operation failed")
+        val g = Generator(strongBoxFailure = failure)
+        try {
+            g.create(StrongBoxPolicy.Required)
+            fail("expected StrongBoxRequiredException")
+        } catch (e: StrongBoxRequiredException) {
+            assertSame(failure, e.cause)
+        }
+        assertEquals(listOf(true), g.attempts)
+        assertEquals(listOf(failure), g.failuresSeen)
     }
 
     @Test

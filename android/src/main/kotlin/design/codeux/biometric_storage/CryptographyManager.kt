@@ -21,11 +21,14 @@ package design.codeux.biometric_storage
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.security.keystore.UserNotAuthenticatedException
 import java.io.File
 import java.io.IOException
 import java.nio.charset.Charset
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.KeyStoreException
 import javax.crypto.Cipher
@@ -201,10 +204,12 @@ class CryptographyManagerImpl(
      * under [StrongBoxPolicy.Required] it is reported instead. The decision itself is
      * [createKeyWithStrongBoxPolicy], where the reasoning is spelled out.
      *
+     * A StrongBox can also create the key and then fail to use it, so a new StrongBox
+     * key is tried once, in [checkUsable], and a failure there is handled the same way.
+     *
      * The retry is safe at this moment and at no other: nothing was encrypted under the
-     * refused key, because it was never created. A StrongBox key that generates and then
-     * misbehaves is a different problem that this cannot reach, the file being sealed
-     * under it by then.
+     * new key yet. A StrongBox key that works at first and misbehaves later is a
+     * different problem that this cannot reach, the file being sealed under it by then.
      */
     private fun getOrCreateSecretKey(keyName: String): SecretKey {
         getSecretKey(keyName)?.let { return it }
@@ -213,17 +218,41 @@ class CryptographyManagerImpl(
         val created = createKeyWithStrongBoxPolicy(
             policy = strongBoxPolicy,
             strongBoxAvailable = strongBoxAvailable,
-            generate = { strongBox -> generateKey(buildKeyGenParams(keyName, strongBox)) },
+            generate = { strongBox ->
+                val key = generateKey(buildKeyGenParams(keyName, strongBox))
+                if (strongBox) {
+                    checkUsable(key)
+                }
+                key
+            },
             onStrongBoxFailure = { e ->
-                logger.warn(e) { "StrongBox could not create $KEY_PREFIX$keyName ($strongBoxPolicy)." }
-                // Not needed by any keystore whose source is readable (API 28-30 clean
-                // up in the generator, 31+ keep no partial state), but cheap, and the
+                logger.warn(e) { "StrongBox could not create a usable $KEY_PREFIX$keyName ($strongBoxPolicy)." }
+                // Removes a key that was created but does not work. After a failed
+                // generation no keystore whose source is readable leaves anything (API
+                // 28-30 clean up in the generator, 31+ keep no partial state), but the
                 // alias has to be free for the retry.
                 deleteKey(keyName)
             },
         )
         onKeyCreated(created.inStrongBox)
         return created.key
+    }
+
+    /**
+     * Throws if the keystore cannot start an encryption with the new [key].
+     *
+     * The two exceptions let through say nothing about StrongBox: the key wants an
+     * authentication first, or the enrolled biometrics changed. Both extend
+     * [InvalidKeyException], and the caller meets them again when it uses the key.
+     */
+    private fun checkUsable(key: SecretKey) {
+        try {
+            getCipher().init(Cipher.ENCRYPT_MODE, key)
+        } catch (e: UserNotAuthenticatedException) {
+            logger.debug { "The new key requires authentication first." }
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            logger.debug { "The new key is already invalidated." }
+        }
     }
 
     /**
