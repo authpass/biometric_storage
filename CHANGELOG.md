@@ -1,4 +1,4 @@
-## Unreleased
+## 6.0.0-dev.13
 
 * android: also fall back to the TEE when StrongBox creates the key but then
   cannot start an encryption with it. A new StrongBox key is now tried once,
