@@ -1,5 +1,6 @@
 package design.codeux.biometric_storage
 
+import java.security.InvalidKeyException
 import java.security.ProviderException
 
 /**
@@ -68,8 +69,12 @@ data class CreatedKey<K>(val key: K, val inStrongBox: Boolean)
  *
  * [strongBoxAvailable] is whether StrongBox may be asked for at all, which is
  * [isStrongBoxAvailable]. [generate] creates the key with or without a
- * StrongBox request. [onStrongBoxFailure] runs after any failed StrongBox attempt,
- * before anything else happens, to log it and clear what it may have left.
+ * StrongBox request, and tries a StrongBox key once before returning it.
+ * [onStrongBoxFailure] runs after any failed StrongBox attempt, before anything else
+ * happens, to log it and clear what it may have left.
+ *
+ * An [InvalidKeyException] is a StrongBox that created the key and then failed to use
+ * it. [generate] must not let one through that only asks for authentication.
  *
  * Any [ProviderException] from a StrongBox request counts as StrongBox failing.
  * `StrongBoxUnavailableException` is one, but a StrongBox can also fail with a plain
@@ -81,7 +86,7 @@ fun <K> createKeyWithStrongBoxPolicy(
     policy: StrongBoxPolicy,
     strongBoxAvailable: Boolean,
     generate: (strongBox: Boolean) -> K,
-    onStrongBoxFailure: (ProviderException) -> Unit,
+    onStrongBoxFailure: (Exception) -> Unit,
 ): CreatedKey<K> {
     if (policy == StrongBoxPolicy.Never) {
         return CreatedKey(generate(false), inStrongBox = false)
@@ -98,11 +103,13 @@ fun <K> createKeyWithStrongBoxPolicy(
         return CreatedKey(generate(true), inStrongBox = true)
     } catch (e: ProviderException) {
         e
+    } catch (e: InvalidKeyException) {
+        e
     }
     onStrongBoxFailure(strongBoxError)
     if (policy == StrongBoxPolicy.Required) {
         throw StrongBoxRequiredException(
-            "androidStrongBoxPolicy is required, but StrongBox could not create the key: " +
+            "androidStrongBoxPolicy is required, but StrongBox could not create a usable key: " +
                 strongBoxError.message,
             strongBoxError,
         )

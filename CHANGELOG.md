@@ -1,3 +1,19 @@
+## 6.0.0-dev.13
+
+* android: also fall back to the TEE when StrongBox creates the key but then
+  cannot start an encryption with it. A new StrongBox key is now tried once,
+  with one `Cipher.init`, before anything is encrypted with it. If that fails,
+  the key is deleted and created again outside StrongBox; under
+  `AndroidStrongBoxPolicy.required` the write fails with
+  `androidStrongBoxUnavailable`. Until now the unusable key stayed behind, and
+  every later write failed on it with an `InvalidKeyException`. The check goes
+  no further than that one call: a key that answers it by asking for
+  authentication is accepted untested, which is what a store with
+  `androidAuthenticationValidityDuration` does outside its window, and a
+  StrongBox that fails only when the encryption finishes, or when decrypting,
+  is not noticed. A key that already existed is never touched, so a store stuck
+  on one needs `delete()` first.
+
 ## 6.0.0-dev.12
 
 * android: new `StorageFileInitOptions.androidStrongBoxPolicy` decides whether

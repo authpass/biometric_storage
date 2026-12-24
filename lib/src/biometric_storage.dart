@@ -159,7 +159,8 @@ enum BiometricStorageExceptionCode {
 
   /// Android only: [StorageFileInitOptions.androidStrongBoxPolicy] is
   /// [AndroidStrongBoxPolicy.required], and the store's key could not be
-  /// created in StrongBox — the device has none, or its StrongBox refused.
+  /// created in StrongBox — the device has none, its StrongBox refused, or it
+  /// created a key that then failed its first use.
   /// Raised by the write that would have created the key. Nothing was written,
   /// and no key was left behind.
   ///
@@ -231,7 +232,8 @@ enum AndroidStrongBoxPolicy {
   never,
 
   /// Request StrongBox when the device has it; if StrongBox fails to create
-  /// the key, create it in the TEE instead. The default.
+  /// the key, or creates one that cannot start an encryption, create it in the
+  /// TEE instead. The default.
   ///
   /// Some devices advertise StrongBox and then fail to create keys in it, so
   /// without the retry their stores could never be written. The key then
